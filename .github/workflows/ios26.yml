@@ -1,4 +1,11 @@
-# Build Bishop for the iPhone with the iOS 26 SDK on GitHub's macOS 26 runner.
+# Build Bishop for the iPhone on GitHub's Xcode 27 image.
+#
+# 2026-12-05: WAS macos-26 / iOS 26 SDK. Now xcode-27 / iOS 27 SDK, for the
+# iPhone Duo (iPhone19,4): the SDK decides how much of the foldable's INNER display
+# iOS lets the app use, and anything built against iOS 26 or older is shown in a
+# compatibility window with black bars - the app "not adapted to big screen".
+# The iOS 26 SDK line is what made the Duo show a phone-sized window in the middle
+# of a 669x951 pt screen.
 #
 # This file lives INSIDE the published app tree on purpose. It used to sit at the
 # repo root while the app was published from main/native/Bishop, and the two views
@@ -9,8 +16,8 @@
 # WHY ANY OF THIS EXISTS: Alex's Mac is on macOS 14.7.2 / Xcode 16.2, which ships
 # the iOS 18.2 SDK. Xcode 26 needs macOS 15.6+, so locally the app can never be
 # built against iOS 26 - and a binary built against 18.2 keeps the legacy
-# (pre-Liquid-Glass) appearance even when it runs on iOS 26. GitHub's `macos-26`
-# image carries Xcode 26.x with the iOS SDK 26.x, so the BUILD happens there.
+# (pre-Liquid-Glass) appearance even when it runs on iOS 26. A runner carries the
+# SDK this Mac cannot, so the BUILD happens there.
 #
 # THE BUILD IS UNSIGNED, ON PURPOSE. This used to run a signed archive with
 # -allowProvisioningUpdates and the App Store Connect API key, and Apple answers
@@ -53,23 +60,38 @@ env:
 
 jobs:
   build:
-    runs-on: macos-26
+    # xcode-27, not macos-26: the SDK an app is built against decides how much of
+    # the iPhone Duo's INNER display iOS lets it use. Built against iOS 26 or older
+    # the app runs in a COMPATIBILITY WINDOW - a phone-shaped window in the middle
+    # of the 669x951 pt inner screen with black bars round it - which is exactly
+    # what Alex saw on the Duo ("not adapted to big screen of iphone"). Built
+    # against the iOS 27 SDK it extends past the status bar there, and the layout
+    # work in ChatView.swift (the readingWidth cap) is finally visible.
+    # `xcode-27` is a GitHub PREVIEW image (Xcode 27.0 beta 3, iOS 27.0 SDK);
+    # full edge-to-edge needs the iOS 27.1 SDK, which no GitHub image carries yet.
+    runs-on: xcode-27
     steps:
       - uses: actions/checkout@v4
 
-      - name: Show the toolchain (proves we really got SDK 26)
+      - name: Show the toolchain (proves we really got the SDK we asked for)
         run: |
           sw_vers
           xcodebuild -version
           xcrun --sdk iphoneos --show-sdk-version
 
-      - name: Pick the newest Xcode 26.x
+      - name: Pick the newest Xcode
         run: |
-          # The image ships several; its default is not always the newest.
-          newest=$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)
+          # The image ships several; its default is not always the newest. Match 27
+          # AND 26 (the `xcode-27` image's app is /Applications/Xcode_27_beta_3.app,
+          # which `Xcode_27*` does not match - so the glob is loose and the SDK
+          # version, not the name, is what the next step asserts).
+          newest=$(ls -d /Applications/Xcode*.app 2>/dev/null \
+                   | grep -vE 'CommandLine|\.app\.' \
+                   | sort -V | tail -1)
           echo "using $newest"
           sudo xcode-select -s "$newest"
           xcodebuild -version
+          echo "SDK: $(xcrun --sdk iphoneos --show-sdk-version)"
 
       - name: Regenerate the Xcode project
         run: |
@@ -77,7 +99,7 @@ jobs:
           brew install xcodegen || true
           xcodegen generate
 
-      - name: Compile against the iOS 26 SDK
+      - name: Compile against the iOS 27 SDK
         run: |
           xcodebuild -project Bishop.xcodeproj -scheme "$SCHEME" \
             -configuration Debug \
@@ -116,8 +138,8 @@ jobs:
           # The unsigned archive has no embedded profile; the Mac puts its own in.
           test ! -e ./Bishop.app/embedded.mobileprovision
           ls -l ./Bishop.app/Bishop
-          # Look for "sdk 26.x" below. An 18.x would mean the SDK was not picked
-          # up and the whole exercise was pointless.
+          # Look for "sdk 27.x" below. An 18.x or 26.x would mean the SDK was not
+          # picked up and the whole exercise was pointless.
           xcrun vtool -show-build ./Bishop.app/Bishop | grep -A3 'platform IOS' || true
 
       - uses: actions/upload-artifact@v4

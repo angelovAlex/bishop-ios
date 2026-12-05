@@ -17,6 +17,26 @@ import SwiftUI
 /// views share belongs inside neither of them.
 let blockCap: CGFloat = UIScreen.main.bounds.height * 0.4
 
+/// How wide the words may get before the column stops growing and centres itself.
+///
+/// A phone-sized screen is always narrower than this, so on every iPhone the chat
+/// keeps its edge-to-edge layout untouched - which is why this is a MAXIMUM and
+/// not a fixed width. It exists for the inner display of the foldable iPhone Duo
+/// (669 x 951 pt, iPhone19,4): there a single phone column stretches 630 pt of
+/// prose across a near-square window, which is twice a comfortable reading
+/// measure, and the composer stretches with it (Alex, 2026-12-05: "the app is not
+/// adapted to big screen of iphone"). Apple's own guidance is to let views grow
+/// and cap the reading measure.
+///
+/// 600 and not 640, because the number that decides whether this does anything at
+/// all is the foldable's INNER display: 669 pt. A 640 cap there would move each
+/// margin by 15 pt - indistinguishable from not doing it - while 600 leaves a real
+/// margin and still fits ~62 characters of the transcript's 16 pt monospaced type.
+///
+/// The bars around it stay full width - only what is READ is capped, so the glass
+/// still spans the screen and the column sits in the middle of it.
+let readingWidth: CGFloat = 600
+
 struct ChatView: View {
     @StateObject private var api = BishopAPI()
     @State private var events: [ChatEvent] = []
@@ -458,8 +478,12 @@ struct ChatView: View {
     ///
     /// Not a constant, because in landscape 0.86 of the width is very nearly the
     /// whole screen for a single column of rows.
+    ///
+    /// 420 rather than 380 since the Duo's inner display arrived: 380 is 57% of
+    /// 669 pt, which reads as a stubby panel with the chat barely moved, while on
+    /// every phone the 0.78 share is far under the cap and decides instead.
     private var drawerWidth: CGFloat {
-        min(UIScreen.main.bounds.width * 0.78, 380)
+        min(UIScreen.main.bounds.width * 0.78, 420)
     }
 
     /// Show or hide the drawer, as an ANIMATION, with the CHAT moving - the panel is
@@ -658,7 +682,12 @@ struct ChatView: View {
                 // rule (drawn AT the left edge, the one place an inset shows as
                 // a stripe of nothing) keep the full width.
                 .padding(.horizontal, 0).padding(.top, 8)
-                .frame(maxWidth: .infinity, alignment: .leading)
+                // The reading measure (see readingWidth). Two frames, in this
+                // order on purpose: the first caps the stack, the second gives the
+                // capped stack the whole scroll view again so it is CENTRED rather
+                // than pinned to the left. On a phone the cap never bites.
+                .frame(maxWidth: readingWidth, alignment: .leading)
+                .frame(maxWidth: .infinity, alignment: .center)
                 // The ROWS alone are measured, and the fold's gap sits BELOW the
                 // measurement. Inside the stack it was part of its own input -
                 // grow the gap, the height grows, the reading changes - and the
@@ -985,7 +1014,11 @@ struct ChatView: View {
             // A leading frame, because the bar's stack centres what it gets: the
             // figures read as a left-hand margin (Alex's layout), and without
             // this the two-line report floats to the middle of the screen.
-            .frame(maxWidth: .infinity, alignment: .leading)
+            // The reading measure first (see readingWidth), then the whole width with
+            // the block CENTRED - the figures must sit over the transcript column,
+            // which is itself centred, not against the screen's edge.
+            .frame(maxWidth: readingWidth, alignment: .leading)
+            .frame(maxWidth: .infinity, alignment: .center)
             .padding(.horizontal, 6).padding(.bottom, 4)
         }
         .buttonStyle(.plain)
@@ -1125,6 +1158,10 @@ struct ChatView: View {
             // composer asks for a black tint - the one lever that darkens
             // liquid glass without painting over it.
             .glassBar(glassBar, radius: 26, fallback: Color(white: 0.11), tint: .black)
+            // The reading measure (see readingWidth): a 660 pt-wide pill on the
+            // inner display of the Duo reads as a sheet of glass, not a composer.
+            .frame(maxWidth: readingWidth)
+            .frame(maxWidth: .infinity)
             // 4, not 10: the pill now stretches nearly the whole width, which is
             // the room that went to waste beside it. Two points are kept so the
             // glass's rounded edge and the screen's edge do not read as one line.
