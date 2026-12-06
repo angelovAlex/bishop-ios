@@ -64,6 +64,18 @@ struct ChatView: View {
     @FocusState private var typing: Bool      // the composer's focus, so send() can drop the keyboard
     @Environment(\.scenePhase) private var scene   // foreground/background, reported to the Mac
 
+    /// The WINDOW's size, in points - not a screen's.
+    ///
+    /// `UIScreen.main` is ambiguous on a device with two displays (the iPhone Duo
+    /// has an outer 466x678 pt and an inner 669x951 pt), and Apple deprecates it for
+    /// that reason. The full-width frames here were sized from it, so they could be
+    /// the OUTER screen's width while the window was already the INNER one - which
+    /// is exactly the two symptoms Alex photographed on 2026-12-05: prose clipped at
+    /// the LEFT edge on the outer display (a frame wider than the window, centred,
+    /// its left column off the screen) and a dead field right of the chat on the
+    /// inner one. The window is the truth; the screen is a guess.
+    @State private var window: CGSize = .zero
+
     var body: some View {
         // The bars hang off the SCROLL VIEW itself, via safeAreaBar - see
         // BarsOverTranscript. Inside a VStack the transcript stopped at their
@@ -148,9 +160,20 @@ struct ChatView: View {
             // the size of the LARGEST child, and an offset one reports the screen
             // plus its own offset, which would leave the drawer's layer covering the
             // right-hand part of the chat.
-            .frame(width: UIScreen.main.bounds.width)
+            //
+            // THE WINDOW, not the screen: see `window`. On the Duo the two differ,
+            // and this frame is what pushed the left column off the edge there.
+            .frame(width: window.width > 0 ? window.width : nil)
             .zIndex(1)
         }
+        // Where the window's size is read - ONCE, and it is a background so it never
+        // takes part in the layout it measures: the ZStack's size comes from its
+        // largest child (the chat, which fills), never from this probe.
+        .background(GeometryReader { g in
+            Color.clear
+                .onAppear { window = g.size }
+                .onChange(of: g.size) { _, now in window = now }
+        })
         .background(Color.black)
         .preferredColorScheme(.dark)
         // The yes/no hangs off the OUTER ZStack, after the black - never off the
@@ -189,6 +212,12 @@ struct ChatView: View {
                 // own cursor, which a locked screen does not hand out, so without this
                 // the Jobs UI could only be judged from the phone by hand.
                 if CommandLine.arguments.contains("-jobs") { path = [.jobs] }
+                // LAUNCH ARGUMENT `-drawer`: open with the drawer already out, for
+                // the same reason as `-jobs` - the panel is a drag or a tap away and
+                // neither can be delivered to a simulator from a locked Mac. It is
+                // how the drawer's wider geometry on the Duo is measured rather than
+                // eyeballed (2026-12-05).
+                if CommandLine.arguments.contains("-drawer") { sidebar = true }
                 // onChange does not fire for the launch value, so say where we are once.
                 PushNotifier.shared.presence(foreground: scene == .active)
                 while !api.connected && !Task.isCancelled {
@@ -483,7 +512,14 @@ struct ChatView: View {
     /// 669 pt, which reads as a stubby panel with the chat barely moved, while on
     /// every phone the 0.78 share is far under the cap and decides instead.
     private var drawerWidth: CGFloat {
-        min(UIScreen.main.bounds.width * 0.78, 420)
+        // The WINDOW again (see `window`). This is the second half of the dead field
+        // on the Duo's inner display: a drawer sized from the OUTER screen's width
+        // takes 420 of the inner display's 951 pt with the chat slid open, and it is
+        // that many points the chat is pushed off the right edge. Measured on Alex's
+        // own screenshot at 375 pt before this change, against a 669 pt inner width.
+        // Until the first measurement arrives (`window` is zero for one pass) the
+        // screen is the fallback, so the panel is never a zero-width flash.
+        min((window.width > 0 ? window.width : UIScreen.main.bounds.width) * 0.78, 420)
     }
 
     /// Show or hide the drawer, as an ANIMATION, with the CHAT moving - the panel is
