@@ -61,10 +61,6 @@ struct ChatView: View {
     /// inner one. The window is the truth; the screen is a guess.
     @State private var window: CGSize = .zero
 
-    /// The window's safe-area insets, left and right. Asymmetric on a Duo: the bar
-    /// takes one edge only.
-    @State private var safe: (l: CGFloat, r: CGFloat) = (0, 0)
-
     /// Reports whether the bar is on a display edge - the one honest way to ask on
     /// the SDK we have.
     ///
@@ -101,50 +97,29 @@ struct ChatView: View {
         #endif
     }
 
-    /// The window's width MINUS what a vertical bar holds for itself.
+    /// NO WIDTH RULE, and that is the final answer after three tries in one evening.
     ///
-    /// Apple: "Horizontal bars provide top and bottom insets, while vertical bars
-    /// provide leading and trailing insets." The system puts those insets in the safe
-    /// area, so a `ScrollView` should already start its content inside them - but a
-    /// reading measure is MY number, and it was computed from the bare window width,
-    /// so the column was 741 pt wide in a 951 pt window with ~48 pt of bar on the
-    /// trailing edge: the last ~35 pt of every full line sat UNDER the strip
-    /// (measured on Alex's inner-display screenshot, 2026-12-05: glyphs read "com"
-    /// where "command" should be, and the strip is drawn over the chat).
+    /// The transcript, the stats strip and the composer are all `.frame(maxWidth:
+    /// .infinity, alignment: .leading)`. Nothing is capped and nothing is centred, so
+    /// the content fills exactly what its parent offers.
     ///
-    /// Subtracting the insets makes the cap respect the bar like the text inside it
-    /// does. On a phone the insets are zero and nothing changes; in a vertical-bar
-    /// pose it takes the strip's width out of the measure instead of out of the words.
-    private var availableWidth: CGFloat {
-        let w = window.width > 0 ? window.width : UIScreen.main.bounds.width
-        return max(240, w - safe.l - safe.r)
-    }
-
-    /// What the words may measure: ALL the room there is, minus what the bar keeps.
+    /// The history, because each step broke something the last one fixed:
+    ///  1. a fixed 600 - chosen for a 669 pt assumption about the Duo's inner display
+    ///     that was itself wrong (it is 951 pt wide unfolded);
+    ///  2. `.frame(width: UIScreen.main.bounds.width)` - a FORCED width, measured from
+    ///     the wrong screen on a two-display device, and then from inside a ZStack whose
+    ///     `ignoresSafeArea` sibling made it report the whole display; the lid stayed
+    ///     951 pt wide in a 474 pt Split View window and every line lost its first
+    ///     characters ("Two things" read "o things");
+    ///  3. `.frame(maxWidth: readingWidth)` with a reading cap and a centring frame -
+    ///     which filled correctly on the inner display but CENTRED the column inside a
+    ///     wider box everywhere else, so the outer display and Split View grew a
+    ///     left-and-right margin they never had (Alex, 2026-12-05 23:55).
     ///
-    /// This has been three things over one evening and the history is the point, so
-    /// it is written down rather than tidied away:
-    ///  1. a fixed 600 - a number chosen for a 669 pt assumption about the Duo's inner
-    ///     display that was itself wrong (it is 951 pt wide unfolded);
-    ///  2. then 0.78 of the window, capped at 820, with a smaller compact measure -
-    ///     a READING rule, correct for prose on a tablet but wrong for this product;
-    ///  3. now simply the available width.
-    ///
-    /// Alex settled it, holding the Duo (2026-12-05 23:46): "On inner screen chat is
-    /// more narrow since last change, I dont like it, it should take all useful space
-    /// and should not have dead black paddings at left and right". Measured on his own
-    /// screenshot: the 23:34 build he liked ran the prose edge to edge (0 to 850 pt),
-    /// the 23:44 build ran 128 to 719 - a 591 pt column with 258 pt of dead black.
-    ///
-    /// A reading-measure cap is the right rule for an article. This is a chat whose
-    /// rows are self-describing (bubbles, chips, boxes), and a wide line of monospaced
-    /// text in it costs nothing that Alex is not willing to pay for the space. So the
-    /// only thing subtracted now is the vertical bar's insets - the room is not
-    /// available, rather than not wanted.
-    ///
-    /// The drawer is NOT part of this: when it is open the chat is offset sideways by
-    /// hand, so this measures the window, which is what the slide assumes.
-    private var readingWidth: CGFloat { availableWidth }
+    /// The lesson is the whole reason the two probes above (`window`, `barProbe`) are
+    /// still here: on this device a number read from the wrong place is worse than no
+    /// number at all, because a wrong width does not look like a bug - it looks like a
+    /// margin.
 
     var body: some View {
         // The bars hang off the SCROLL VIEW itself, via safeAreaBar - see
@@ -274,13 +249,8 @@ struct ChatView: View {
         // View that is the app's half, not the display.
         .background(GeometryReader { g in
             Color.clear
-                .onAppear { window = g.size; safe = (g.safeAreaInsets.leading, g.safeAreaInsets.trailing) }
+                .onAppear { window = g.size }
                 .onChange(of: g.size) { _, now in window = now }
-                // The insets are what a vertical bar reserves, and they change with
-                // the pose (they are not symmetric on a Duo), so they are read here
-                // beside the size rather than assumed.
-                .onChange(of: g.safeAreaInsets.leading) { _, l in safe.l = l }
-                .onChange(of: g.safeAreaInsets.trailing) { _, r in safe.r = r }
                 .background(barProbe { vertical = $0 })
         })
         .background(Color.black)
@@ -463,8 +433,7 @@ struct ChatView: View {
             Text(title).font(.headline).foregroundStyle(.white).lineLimit(1)
             Spacer(minLength: 0)
         }
-        .frame(maxWidth: readingWidth, alignment: .leading)
-        .frame(maxWidth: .infinity, alignment: .center)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.bottom, 2)
     }
 
@@ -874,12 +843,12 @@ struct ChatView: View {
                 // rule (drawn AT the left edge, the one place an inset shows as
                 // a stripe of nothing) keep the full width.
                 .padding(.horizontal, 0).padding(.top, 8)
-                // The reading measure (see readingWidth). Two frames, in this
-                // order on purpose: the first caps the stack, the second gives the
-                // capped stack the whole scroll view again so it is CENTRED rather
-                // than pinned to the left. On a phone the cap never bites.
-                .frame(maxWidth: readingWidth, alignment: .leading)
-                .frame(maxWidth: .infinity, alignment: .center)
+                // No cap and no centring frame: the transcript fills whatever the
+                // scroll view offers. There WAS a cap here (see availableWidth) and it
+                // is what put padding on the outer display and in Split View, because
+                // a capped column laid out in a wider box is centred - which reads as
+                // a margin on both sides.
+                .frame(maxWidth: .infinity, alignment: .leading)
                 // The ROWS alone are measured, and the fold's gap sits BELOW the
                 // measurement. Inside the stack it was part of its own input -
                 // grow the gap, the height grows, the reading changes - and the
@@ -1206,11 +1175,9 @@ struct ChatView: View {
             // A leading frame, because the bar's stack centres what it gets: the
             // figures read as a left-hand margin (Alex's layout), and without
             // this the two-line report floats to the middle of the screen.
-            // The reading measure first (see readingWidth), then the whole width with
-            // the block CENTRED - the figures must sit over the transcript column,
-            // which is itself centred, not against the screen's edge.
-            .frame(maxWidth: readingWidth, alignment: .leading)
-            .frame(maxWidth: .infinity, alignment: .center)
+            // Full width now - the transcript it sits over is not capped any more,
+            // so a centred block would no longer line up with it.
+            .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 6).padding(.bottom, 4)
         }
         .buttonStyle(.plain)
@@ -1350,9 +1317,8 @@ struct ChatView: View {
             // composer asks for a black tint - the one lever that darkens
             // liquid glass without painting over it.
             .glassBar(glassBar, radius: 26, fallback: Color(white: 0.11), tint: .black)
-            // The reading measure (see readingWidth): a 660 pt-wide pill on the
-            // inner display of the Duo reads as a sheet of glass, not a composer.
-            .frame(maxWidth: readingWidth)
+            // Full width, like the transcript above it - the cap that used to be here
+            // is gone with `readingWidth` (see availableWidth for why it had to go).
             .frame(maxWidth: .infinity)
             // 4, not 10: the pill now stretches nearly the whole width, which is
             // the room that went to waste beside it. Two points are kept so the
