@@ -127,7 +127,20 @@ struct ChatView: View {
             drawer
             NavigationStack(path: $path) {
                 transcript
-                    .modifier(BarsOverTranscript(glass: glassBar, header: header, bottom: bottomBars))
+                    // The top bar is the SYSTEM's now (see `chatBar`), so this
+                    // modifier carries only the bottom one: the composer is not a
+                    // navigation bar and must not be moved to the screen's edge.
+                    .modifier(BarsOverTranscript(glass: glassBar, bottom: bottomBars))
+                    .toolbar { chatBar }
+                    // The bar's symbols are white on the app's black, as the
+                    // hand-rolled row had them (`.tint(glassBar ? .white : .gray)`).
+                    // A standard bar falls back to the system accent - blue - which
+                    // on a black page reads as a link, not as a control.
+                    .tint(glassBar ? .white : .gray)
+                    // Inline, not large: the title is a caption on this screen and
+                    // a large title would push the transcript down a row and change
+                    // the bar's height between the two displays.
+                    .navigationBarTitleDisplayMode(.inline)
                     .navigationDestination(for: Screen.self) { s in
                         switch s {
                         case .settings: SettingsView(api: api)
@@ -283,7 +296,50 @@ struct ChatView: View {
         }
     }
 
-    // MARK: header
+    // MARK: the chat's bar
+
+    /// The chat's top bar, as TOOLBAR CONTENT - not a row of views.
+    ///
+    /// This used to be a hand-rolled `HStack` handed to `safeAreaBar`. That worked
+    /// on every iPhone and could never be right on the iPhone Duo's inner display:
+    /// Apple's rule is "the system can only move a bar it owns", so a bar built by
+    /// hand keeps its buttons at the top while the system's own bars move to the
+    /// side. Alex, holding the Duo: "we should make back and sandwich buttons at top
+    /// to be at side as it is for new duo design (maybe for it we have to remove
+    /// custom navbar and put standard?)" - and that guess is exactly right.
+    ///
+    /// Three things are load-bearing:
+    ///  * The PLACEMENTS say what each item IS, which is how the system orders a
+    ///    vertical bar (primary navigation first, then prominent actions).
+    ///    `.cancellationAction` is Apple's slot for a custom back/close button.
+    ///  * Each item is a `Label`, i.e. symbol AND title. A vertical bar has a fixed
+    ///    width, so the system shows the symbol and drops the text - but it needs
+    ///    both to choose, and the title is what VoiceOver reads.
+    ///  * `.principal` for the title: the drawer slides the whole stack sideways, so
+    ///    a title riding along with the leading item would leave the bar's middle
+    ///    empty as it moved.
+    @ToolbarContentBuilder private var chatBar: some ToolbarContent {
+        ToolbarItem(placement: .cancellationAction) {
+            // Back: the DRAWER, not a menu - Alex, with the Gemini app on screen:
+            // "change the back button on ios works, it show menu, but many is wrong
+            // style, it should navigate back to another window. That window should
+            // have New chat, settings and list of chats".
+            Button { open(true) } label: {
+                Label("Chats", systemImage: "line.3.horizontal")
+            }
+            .accessibilityLabel("Chats, new chat and settings")
+        }
+        ToolbarItem(placement: .principal) {
+            Text(title).font(.headline).lineLimit(1)
+        }
+        ToolbarItem(placement: .topBarTrailing) {
+            Button { Task { await newChat() } } label: {
+                Label("New chat", systemImage: "square.and.pencil")
+            }
+        }
+    }
+
+    /// Stats strip and composer, in one bar under the transcript. They used to be
 
     /// True when the build toolchain and the running OS both know Liquid Glass.
     /// The COMPILER gate matters as much as the runtime one: `glassEffect` does
@@ -296,45 +352,6 @@ struct ChatView: View {
         if #available(iOS 26.0, *) { return true }
         #endif
         return false
-    }
-
-    private var header: some View {
-        HStack(spacing: 12) {
-            // Back: the DRAWER, not a menu. Alex, with the Gemini app on screen:
-            // "change the back button on ios works, it show menu, but many is
-            // wrong style, it should navigate back to another window. That window
-            // should have New chat, settings and list of chats".
-            Button { open(true) } label: {
-                Image(systemName: "line.3.horizontal").font(.system(size: 18, weight: .medium))
-                    .frame(width: 34, height: 34)
-                    .contentShape(.rect)
-            }
-            .buttonBorderShape(.circle).barButton(glassBar)
-            .accessibilityLabel("Chats, new chat and settings")
-
-            // The title is plain, like the button: the drawer it names is one tap
-            // away on the left now, so the capsule became a caption with no job.
-            Text(title).font(.headline).foregroundStyle(.white).lineLimit(1)
-                .frame(maxWidth: .infinity, minHeight: 34)
-
-            Button { Task { await newChat() } } label: {
-                Image(systemName: "square.and.pencil").font(.system(size: 20, weight: .semibold))
-                    .frame(width: 34, height: 34)
-            }
-            .buttonBorderShape(.circle).barButton(glassBar)
-        }
-        // Alex: "there is some not used space on left and right on ios client.
-        // remove paddings so all width of screen will be used". The 10pt that
-        // used to be here was a THIRD inset, on top of the chevron's own 17pt
-        // circle and the title capsule's 14pt - its only job was to keep the
-        // BAR's rounded glass edge off the display edge, and the bar is a
-        // full-width band that has no rounded edge to keep in. The padding the
-        // controls need is theirs (the circle's hit area, the capsule's inner
-        // text), so nothing here is load-bearing; dropping it gives the row the
-        // 20pt back for the title and lets the symbols sit at the system's own
-        // bar margin.
-        .padding(.horizontal, 0).padding(.vertical, 2)
-        .tint(glassBar ? .white : .gray)
     }
 
     /// Stats strip and composer, in one bar under the transcript. They used to be
@@ -2561,7 +2578,9 @@ private struct TranscriptScroll: ViewModifier {
 }
 
 // MARK: - Liquid Glass
-/// The two bars on the scroll view's edges.
+/// The composer bar, on the scroll view's edge. It used to carry the header too;
+/// the top bar is now the navigation stack's own toolbar (see `chatBar`), which is
+/// the only kind of bar the system can move to the side on an iPhone Duo.
 ///
 /// `safeAreaBar` is iOS 26 only, and it is what puts a bar ON TOP of scrolling
 /// content: it insets the scroll view's safe area and adds the scroll edge effect
@@ -2570,17 +2589,15 @@ private struct TranscriptScroll: ViewModifier {
 /// and a missing symbol is an error even inside #available) and the OS one.
 ///
 /// Before 26 there is no safeAreaBar, so the old layout is kept: a VStack with
-/// the bars as ordinary rows.
-private struct BarsOverTranscript<H: View, B: View>: ViewModifier {
+/// the bar as an ordinary row.
+private struct BarsOverTranscript<B: View>: ViewModifier {
     let glass: Bool
-    let header: H
     let bottom: B
 
     func body(content: Content) -> some View {
         #if compiler(>=6.2)
         if glass, #available(iOS 26.0, *) {
             content
-                .safeAreaBar(edge: .top, spacing: 0) { header }
                 .safeAreaBar(edge: .bottom, spacing: 0) { bottom }
         } else {
             legacy(content)
@@ -2590,37 +2607,16 @@ private struct BarsOverTranscript<H: View, B: View>: ViewModifier {
         #endif
     }
 
-    /// iOS 17-18: the bars are rows of a VStack, the transcript a plain area.
+    /// iOS 17-18: the bar is a row of a VStack, the transcript a plain area.
     private func legacy(_ content: Content) -> some View {
         VStack(spacing: 0) {
-            header
             content
             bottom
         }
     }
 }
 
-/// A button in a bar.
 extension View {
-    @ViewBuilder func barButton(_ glass: Bool) -> some View {
-        if glass {
-            #if compiler(>=6.2)
-            // The compiler gate says the SDK HAS .glass; this one says the OS is
-            // new enough to RUN it. Both are needed - dropping this check is a
-            // compile error, not a fallback.
-            if #available(iOS 26.0, *) {
-                self.buttonStyle(.glass)
-            } else {
-                self.buttonStyle(.bordered)
-            }
-            #else
-            self.buttonStyle(.bordered)
-            #endif
-        } else {
-            self.buttonStyle(.borderless)
-        }
-    }
-
     /// The surface of a bar or the composer, on the view's whole frame including
     /// its padding - so pad first and call this last. A flat fill before iOS 26,
     /// Liquid Glass on it.
