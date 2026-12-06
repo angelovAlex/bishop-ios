@@ -102,6 +102,11 @@ struct ChatView: View {
         }
 
         #if compiler(>=6.2)
+        /// The whole TYPE carries the availability, not the call site: the property
+        /// below is a stored @Environment member, so the struct that declares it is
+        /// what has to be 27.1-only. An `if #available` where it is USED does not
+        /// reach this declaration (CI proved that: the same error, one line down).
+        @available(iOS 27.1, *)
         private struct Probe: View {
             let report: (Bool) -> Void
             @Environment(\.toolbarVerticalEdge) private var edge
