@@ -61,11 +61,11 @@ struct ChatView: View {
     @State private var geo = ScrollGeo()      // the scroll's raw numbers, for the debug strip
     @FocusState private var typing: Bool      // the composer's focus, so send() can drop the keyboard
     @Environment(\.scenePhase) private var scene   // foreground/background, reported to the Mac
-    #if compiler(>=6.2)
-    /// Which edge the system is putting the vertical bar on, or nil when it is not
-    /// using vertical bars at all. THE authoritative signal - see `verticalBar`.
-    @Environment(\.toolbarVerticalEdge) private var barEdge
-    #endif
+
+    /// True when the system is putting the bar on a display EDGE (a vertical bar).
+    /// Written by `barProbe`, not read from the environment directly: see the note
+    /// there for why it cannot be an @Environment property on this view.
+    @State private var vertical = false
 
     /// The WINDOW's size, in points - not a screen's.
     ///
@@ -82,6 +82,37 @@ struct ChatView: View {
     /// The window's safe-area insets, left and right. Asymmetric on a Duo: the bar
     /// takes one edge only.
     @State private var safe: (l: CGFloat, r: CGFloat) = (0, 0)
+
+    /// Reports whether the bar is on a display edge - the one honest way to ask on
+    /// the SDK we have.
+    ///
+    /// `toolbarVerticalEdge` is iOS **27.1**+ (the CI compiler says so: "only
+    /// available in iOS 27.1 or newer"), and an `@Environment` property is stored
+    /// state, which cannot be `@available`-gated. So the read happens in a tiny child
+    /// view that IS gated, and it hands back a Bool. Below 27.1 nothing goes vertical,
+    /// so the initial `false` is the correct answer there, not a guess.
+    private struct barProbe: View {
+        let report: (Bool) -> Void
+        var body: some View {
+            #if compiler(>=6.2)
+            if #available(iOS 27.1, *) {
+                Probe(report: report)
+            }
+            #endif
+        }
+
+        #if compiler(>=6.2)
+        private struct Probe: View {
+            let report: (Bool) -> Void
+            @Environment(\.toolbarVerticalEdge) private var edge
+            var body: some View {
+                Color.clear
+                    .onAppear { report(edge != nil) }
+                    .onChange(of: edge) { _, now in report(now != nil) }
+            }
+        }
+        #endif
+    }
 
     /// The window's width MINUS what a vertical bar holds for itself.
     ///
@@ -252,6 +283,7 @@ struct ChatView: View {
                 // beside the size rather than assumed.
                 .onChange(of: g.safeAreaInsets.leading) { _, l in safe.l = l }
                 .onChange(of: g.safeAreaInsets.trailing) { _, r in safe.r = r }
+                .background(barProbe { vertical = $0 })
         })
         .background(Color.black)
         .preferredColorScheme(.dark)
@@ -372,12 +404,7 @@ struct ChatView: View {
     /// it perfectly well. Below iOS 27 (and on this Mac's Xcode 16.2, which has no
     /// such symbol) nothing goes vertical anyway, so "horizontal" is the right answer
     /// there - which is what the fallback says.
-    private var verticalBar: Bool {
-        #if compiler(>=6.2)
-        if #available(iOS 27.0, *) { return barEdge != nil }
-        #endif
-        return false
-    }
+    private var verticalBar: Bool { vertical }
 
     @ToolbarContentBuilder private var chatBar: some ToolbarContent {
         ToolbarItem(placement: .cancellationAction) {
