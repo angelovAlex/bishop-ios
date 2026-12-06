@@ -61,6 +61,11 @@ struct ChatView: View {
     @State private var geo = ScrollGeo()      // the scroll's raw numbers, for the debug strip
     @FocusState private var typing: Bool      // the composer's focus, so send() can drop the keyboard
     @Environment(\.scenePhase) private var scene   // foreground/background, reported to the Mac
+    #if compiler(>=6.2)
+    /// Which edge the system is putting the vertical bar on, or nil when it is not
+    /// using vertical bars at all. THE authoritative signal - see `verticalBar`.
+    @Environment(\.toolbarVerticalEdge) private var barEdge
+    #endif
 
     /// The WINDOW's size, in points - not a screen's.
     ///
@@ -73,6 +78,29 @@ struct ChatView: View {
     /// its left column off the screen) and a dead field right of the chat on the
     /// inner one. The window is the truth; the screen is a guess.
     @State private var window: CGSize = .zero
+
+    /// The window's safe-area insets, left and right. Asymmetric on a Duo: the bar
+    /// takes one edge only.
+    @State private var safe: (l: CGFloat, r: CGFloat) = (0, 0)
+
+    /// The window's width MINUS what a vertical bar holds for itself.
+    ///
+    /// Apple: "Horizontal bars provide top and bottom insets, while vertical bars
+    /// provide leading and trailing insets." The system puts those insets in the safe
+    /// area, so a `ScrollView` should already start its content inside them - but a
+    /// reading measure is MY number, and it was computed from the bare window width,
+    /// so the column was 741 pt wide in a 951 pt window with ~48 pt of bar on the
+    /// trailing edge: the last ~35 pt of every full line sat UNDER the strip
+    /// (measured on Alex's inner-display screenshot, 2026-12-05: glyphs read "com"
+    /// where "command" should be, and the strip is drawn over the chat).
+    ///
+    /// Subtracting the insets makes the cap respect the bar like the text inside it
+    /// does. On a phone the insets are zero and nothing changes; in a vertical-bar
+    /// pose it takes the strip's width out of the measure instead of out of the words.
+    private var availableWidth: CGFloat {
+        let w = window.width > 0 ? window.width : UIScreen.main.bounds.width
+        return max(240, w - safe.l + safe.r)
+    }
 
     /// What the words may measure, given how wide the window is.
     ///
@@ -95,7 +123,7 @@ struct ChatView: View {
     /// hand, so a cap measured against the window would push the column under the
     /// panel. Widths here describe the window, which is what the slide assumes.
     private var readingWidth: CGFloat {
-        let w = window.width > 0 ? window.width : UIScreen.main.bounds.width
+        let w = availableWidth
         if w <= 700 { return compactReadingWidth }
         return min(w * 0.78, 820)
     }
@@ -198,9 +226,18 @@ struct ChatView: View {
             // plus its own offset, which would leave the drawer's layer covering the
             // right-hand part of the chat.
             //
-            // THE WINDOW, not the screen: see `window`. On the Duo the two differ,
-            // and this frame is what pushed the left column off the edge there.
-            .frame(width: window.width > 0 ? window.width : nil)
+            // THE WINDOW, not the screen: see `window`.
+            //
+            // A MAXIMUM, not a fixed width, and that distinction is the fix for a
+            // feedback loop I built in Step 1. `.frame(width:)` FORCES that width
+            // even when the parent offers less, so the lid stayed as wide as the
+            // widest pose it had ever seen: measured on Alex's side-view screenshot
+            // (2026-12-05), a 473 pt app window carried a 951 pt lid, so every line
+            // started mid-character and the first 478 pt of it were off the edge.
+            // The probe below measures this ZStack, and this frame sizes it, so a
+            // forced width can only ever ratchet up. `maxWidth` clamps to whatever
+            // the parent offers, so the lid follows the window both ways.
+            .frame(maxWidth: window.width > 0 ? window.width : .infinity)
             .zIndex(1)
         }
         // Where the window's size is read - ONCE, and it is a background so it never
@@ -208,8 +245,13 @@ struct ChatView: View {
         // largest child (the chat, which fills), never from this probe.
         .background(GeometryReader { g in
             Color.clear
-                .onAppear { window = g.size }
+                .onAppear { window = g.size; safe = (g.safeAreaInsets.leading, g.safeAreaInsets.trailing) }
                 .onChange(of: g.size) { _, now in window = now }
+                // The insets are what a vertical bar reserves, and they change with
+                // the pose (they are not symmetric on a Duo), so they are read here
+                // beside the size rather than assumed.
+                .onChange(of: g.safeAreaInsets.leading) { _, l in safe.l = l }
+                .onChange(of: g.safeAreaInsets.trailing) { _, r in safe.r = r }
         })
         .background(Color.black)
         .preferredColorScheme(.dark)
@@ -315,9 +357,28 @@ struct ChatView: View {
     ///  * Each item is a `Label`, i.e. symbol AND title. A vertical bar has a fixed
     ///    width, so the system shows the symbol and drops the text - but it needs
     ///    both to choose, and the title is what VoiceOver reads.
-    ///  * `.principal` for the title: the drawer slides the whole stack sideways, so
-    ///    a title riding along with the leading item would leave the bar's middle
-    ///    empty as it moved.
+    ///  * `.principal` for the title, but only in a HORIZONTAL bar - see the note on
+    ///    the item itself: a vertical bar cannot hold it, and the title moves into
+    ///    the transcript (`titleRow`) instead of disappearing.
+    ///
+    /// `verticalBar` is the one condition all of that hangs on, and it is now the
+    /// SYSTEM's own answer rather than a guess from the size class.
+    ///
+    /// iOS 27's `toolbarVerticalEdge` is non-nil exactly when the current context is
+    /// using a vertical bar, so it has no failure mode on another device. A size
+    /// CLASS is the wrong instrument here and I shipped it first: an iPad is
+    /// regular-width too, but its bar is horizontal, so `.principal` was suppressed
+    /// and the title dropped into the transcript on a screen where the bar could hold
+    /// it perfectly well. Below iOS 27 (and on this Mac's Xcode 16.2, which has no
+    /// such symbol) nothing goes vertical anyway, so "horizontal" is the right answer
+    /// there - which is what the fallback says.
+    private var verticalBar: Bool {
+        #if compiler(>=6.2)
+        if #available(iOS 27.0, *) { return barEdge != nil }
+        #endif
+        return false
+    }
+
     @ToolbarContentBuilder private var chatBar: some ToolbarContent {
         ToolbarItem(placement: .cancellationAction) {
             // Back: the DRAWER, not a menu - Alex, with the Gemini app on screen:
@@ -330,7 +391,15 @@ struct ChatView: View {
             .accessibilityLabel("Chats, new chat and settings")
         }
         ToolbarItem(placement: .principal) {
-            Text(title).font(.headline).lineLimit(1)
+            // ONLY IN A HORIZONTAL BAR. In a vertical bar the width is fixed and
+            // the item would have to be a symbol, so a title rendered here is simply
+            // dropped - measured on Alex's inner-display screenshot (2026-12-05): the
+            // strip showed the two buttons and no title at all. With nothing to
+            // declare, the item does not exist, and the title appears in the
+            // transcript's own header instead (see `titleRow`).
+            if !verticalBar {
+                Text(title).font(.headline).lineLimit(1)
+            }
         }
         ToolbarItem(placement: .topBarTrailing) {
             Button { Task { await newChat() } } label: {
@@ -352,6 +421,26 @@ struct ChatView: View {
         if #available(iOS 26.0, *) { return true }
         #endif
         return false
+    }
+
+    /// The chat's name, for a pose whose bar cannot hold it.
+    ///
+    /// In a vertical bar the width is fixed and every item has to be a symbol, so the
+    /// system drops a title given to `.principal` - measured on Alex's inner-display
+    /// screenshot (2026-12-05): the strip carried both buttons and no title at all.
+    /// Rather than lose it, it moves here: the first row of the transcript, at the
+    /// leading edge of the reading column, in the same type the bar used.
+    ///
+    /// It scrolls away with the text on purpose. A title pinned over a long chat is a
+    /// caption nobody needs twice, and this is the pose where the column is the point.
+    private var titleRow: some View {
+        HStack(spacing: 0) {
+            Text(title).font(.headline).foregroundStyle(.white).lineLimit(1)
+            Spacer(minLength: 0)
+        }
+        .frame(maxWidth: readingWidth, alignment: .leading)
+        .frame(maxWidth: .infinity, alignment: .center)
+        .padding(.bottom, 2)
     }
 
     /// Stats strip and composer, in one bar under the transcript. They used to be
@@ -734,6 +823,7 @@ struct ChatView: View {
     private var transcript: some View {
         ScrollViewReader { proxy in
             ScrollView {
+                if verticalBar { titleRow }
                 LazyVStack(alignment: .leading, spacing: 10) {
                     ForEach(events) { e in
                         EventRow(event: e, api: api, fullPicture: $fullPicture,
