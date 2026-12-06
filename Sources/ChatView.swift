@@ -135,7 +135,7 @@ struct ChatView: View {
     /// pose it takes the strip's width out of the measure instead of out of the words.
     private var availableWidth: CGFloat {
         let w = window.width > 0 ? window.width : UIScreen.main.bounds.width
-        return max(240, w - safe.l + safe.r)
+        return max(240, w - safe.l - safe.r)
     }
 
     /// What the words may measure, given how wide the window is.
@@ -277,8 +277,19 @@ struct ChatView: View {
             .zIndex(1)
         }
         // Where the window's size is read - ONCE, and it is a background so it never
-        // takes part in the layout it measures: the ZStack's size comes from its
-        // largest child (the chat, which fills), never from this probe.
+        // takes part in the layout it measures.
+        //
+        // IT MUST SIT OUTSIDE THE ZStack, and that is the fix for the second half of
+        // the side-view bug (Alex's screenshot of 2026-12-05 23:34 still showed
+        // "o things" for "Two things"). The drawer's surface is
+        // `Color.black.ignoresSafeArea()`, which expands to the WHOLE SCREEN - so a
+        // probe inside the ZStack measured 951 pt of screen while the window was 474,
+        // the lid was given 951, and the centred column lost its first 239 pt off the
+        // left edge. Measured proof: the column was 474 pt wide in a 474 pt window,
+        // where the measure for that width is 370.
+        //
+        // Outside it, this measures the window the app was actually given - in Split
+        // View that is the app's half, not the display.
         .background(GeometryReader { g in
             Color.clear
                 .onAppear { window = g.size; safe = (g.safeAreaInsets.leading, g.safeAreaInsets.trailing) }
