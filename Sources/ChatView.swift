@@ -17,24 +17,6 @@ import SwiftUI
 /// views share belongs inside neither of them.
 let blockCap: CGFloat = UIScreen.main.bounds.height * 0.4
 
-/// How wide the words may get before the column stops growing and centres itself.
-///
-/// A phone-sized screen is always narrower than this, so on every iPhone the chat
-/// keeps its edge-to-edge layout untouched - which is why this is a MAXIMUM and
-/// not a fixed width. It exists for the inner display of the foldable iPhone Duo
-/// (unfolded: 951 pt wide by 669 tall, iPhone19,4 - the numbers on the device are
-/// rot90, so read the screenshot, not the display record). There a phone-width
-/// column of prose is twice a comfortable reading measure if it stretches, and a
-/// phone cap leaves 175 pt dead at each side if it does not.
-///
-/// 600 is the COMPACT measure: a 16 pt monospaced line of ~62 characters. It is
-/// picked when the window is narrow, not fixed, because a cap that never bites on a
-/// phone stops being a phone rule on a tablet.
-///
-/// The bars around it stay full width - only what is READ is capped, so the glass
-/// still spans the screen and the column sits in the middle of it.
-let compactReadingWidth: CGFloat = 600
-
 struct ChatView: View {
     @StateObject private var api = BishopAPI()
     @State private var events: [ChatEvent] = []
@@ -138,31 +120,31 @@ struct ChatView: View {
         return max(240, w - safe.l - safe.r)
     }
 
-    /// What the words may measure, given how wide the window is.
+    /// What the words may measure: ALL the room there is, minus what the bar keeps.
     ///
-    /// Not one number, because the Duo's two displays are far apart: 466 pt when
-    /// folded, 951 pt unfolded. A fixed 600 flattened both into the same column -
-    /// on the inner screen it left 175 pt of black at each side of the prose, which
-    /// Alex reads as "not used section at right and we can make chat wider".
+    /// This has been three things over one evening and the history is the point, so
+    /// it is written down rather than tidied away:
+    ///  1. a fixed 600 - a number chosen for a 669 pt assumption about the Duo's inner
+    ///     display that was itself wrong (it is 951 pt wide unfolded);
+    ///  2. then 0.78 of the window, capped at 820, with a smaller compact measure -
+    ///     a READING rule, correct for prose on a tablet but wrong for this product;
+    ///  3. now simply the available width.
     ///
-    /// Three steps, each with a reason:
-    ///  * under 700 pt (every iPhone, and the folded Duo): `compactReadingWidth`,
-    ///    which is a MAXIMUM - a 466 pt window is narrower than it, so the chat keeps
-    ///    the edge-to-edge layout it has had since 2026-10-14 and nothing changes.
-    ///  * 700-1050 (the Duo unfolded; iPad portrait): ~78% of the window, so the
-    ///    margins are a share of a big screen rather than a fixed 175 pt of waste.
-    ///  * above 1050: a hard 820. Past that a line of prose stops being readable no
-    ///    matter how much room there is, and the box-heaviness of a very wide chat is
-    ///    worse than the margin.
+    /// Alex settled it, holding the Duo (2026-12-05 23:46): "On inner screen chat is
+    /// more narrow since last change, I dont like it, it should take all useful space
+    /// and should not have dead black paddings at left and right". Measured on his own
+    /// screenshot: the 23:34 build he liked ran the prose edge to edge (0 to 850 pt),
+    /// the 23:44 build ran 128 to 719 - a 591 pt column with 258 pt of dead black.
+    ///
+    /// A reading-measure cap is the right rule for an article. This is a chat whose
+    /// rows are self-describing (bubbles, chips, boxes), and a wide line of monospaced
+    /// text in it costs nothing that Alex is not willing to pay for the space. So the
+    /// only thing subtracted now is the vertical bar's insets - the room is not
+    /// available, rather than not wanted.
     ///
     /// The drawer is NOT part of this: when it is open the chat is offset sideways by
-    /// hand, so a cap measured against the window would push the column under the
-    /// panel. Widths here describe the window, which is what the slide assumes.
-    private var readingWidth: CGFloat {
-        let w = availableWidth
-        if w <= 700 { return compactReadingWidth }
-        return min(w * 0.78, 820)
-    }
+    /// hand, so this measures the window, which is what the slide assumes.
+    private var readingWidth: CGFloat { availableWidth }
 
     var body: some View {
         // The bars hang off the SCROLL VIEW itself, via safeAreaBar - see
