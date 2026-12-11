@@ -31,6 +31,7 @@ struct ChatView: View {
     @State private var doomed: String?        // a chat the drawer asked to remove, awaiting a yes
     @State private var doomedTitle = ""       // ...and its name, so the alert says WHICH chat
     @State private var sidebar = false        // the drawer: chats, New chat, Settings
+    @State private var info = false            // the chat-info sheet (directories, restore points)
     @State private var mine: UUID?            // a just-sent message, to be put at the top
     @State private var content: CGFloat = 0   // how tall the transcript is
     @State private var slack: CGFloat = 0     // gap that holds height a folded row gave back
@@ -316,6 +317,12 @@ struct ChatView: View {
             .sheet(item: Binding(get: { fullPicture.map(PicturePath.init) }, set: { fullPicture = $0?.path })) {
                 PictureView(path: $0.path, api: api)
             }
+            .sheet(isPresented: $info) {
+                // The sheet restores through the SAME door the bubble's button uses,
+                // so a fork is opened the one way any chat is opened and the sheet
+                // needs to know nothing about how a session is loaded.
+                ChatInfoView(api: api, onOpen: { _ in }, restoreTo: { idx in await restore(idx) })
+            }
     }
 
     /// Carry out a removal, then follow the Mac: the server answers with the chat
@@ -394,6 +401,15 @@ struct ChatView: View {
             // transcript's own header instead (see `titleRow`).
             if !verticalBar {
                 Text(title).font(.headline).lineLimit(1)
+            }
+        }
+        ToolbarItem(placement: .topBarTrailing) {
+            // This chat's own settings and facts - its working directories and its
+            // restore points (Alex, 2026-12-10: "another button on navigation panel
+            // ... on iphone due it will be on right ... settings and info about
+            // chat. That is where we can set working directory").
+            Button { info = true } label: {
+                Label("Chat info", systemImage: "info.circle")
             }
         }
         ToolbarItem(placement: .topBarTrailing) {
@@ -821,7 +837,8 @@ struct ChatView: View {
                 LazyVStack(alignment: .leading, spacing: 10) {
                     ForEach(events) { e in
                         EventRow(event: e, api: api, fullPicture: $fullPicture,
-                                 onOpenSession: { request = MenuRequest(session: $0) })
+                                 onOpenSession: { request = MenuRequest(session: $0) },
+                                 onRestore: restore)
                             .id(e.id)
                     }
                     if !api.connected {
@@ -1422,6 +1439,23 @@ struct ChatView: View {
         await reload()
     }
 
+    /// Restore this chat to the point before message `idx`, and show where it landed.
+    ///
+    /// The Mac FORKS the conversation (a new session) and puts the tracked files
+    /// back, so what comes out is a session id - which is opened by the same route a
+    /// chat in the drawer is, not by anything special. A failure is spoken in the
+    /// transcript rather than in an alert: this is one of the places where what
+    /// happened to the FILES matters as much as what happened to the chat, and the
+    /// Mac's own line ("gemini-chat: 3 written, 1 removed") is the honest report.
+    private func restore(_ idx: Int) async {
+        let (forked, error) = await api.restoreCheckpoint(idx: idx)
+        if let error {
+            events.append(ChatEvent(kind: .error, text: "Could not restore: " + error))
+            return
+        }
+        if let forked { await open(forked) }
+    }
+
     private func reload() async {
         if !api.connected { await api.connect() }
         if let (list, sess) = try? await api.events(session: nil) {
@@ -1620,6 +1654,9 @@ struct EventRow: View {
     /// Open another conversation from a ROW (a subagent's line): the chat's own
     /// route, so a tap on one is treated exactly like a tap on it in the drawer.
     var onOpenSession: (String) -> Void = { _ in }
+    /// Restore this chat to the point before a message, from the button beside it.
+    /// Optional so every other caller of EventRow stays as it was.
+    var onRestore: ((Int) async -> Void)?
 
     var body: some View {
         switch event.kind {
@@ -1639,20 +1676,36 @@ struct EventRow: View {
             // what says who is talking; the bubble's own 14 inner padding is what
             // keeps its text off the screen's right edge.
             VStack(alignment: .trailing, spacing: 6) {
-                if !event.text.isEmpty {
-                    // Alex: "I see copy and share when I press on the answer
-                    // bubble but I don't see it on my input bubbles". The
-                    // answer's menu is not a menu this app draws - it is what
-                    // iOS offers for SELECTABLE text, and the answer has had
-                    // `.textSelection(.enabled)` since it was written while the
-                    // user's bubble never did. Without it a long press on his
-                    // own words is a long press on nothing, which is why his
-                    // side echoed what he had just typed instead of letting him
-                    // take it away.
-                    Text(event.text).font(.system(size: 15, design: .monospaced))
-                        .textSelection(.enabled)
-                        .padding(.horizontal, 14).padding(.vertical, 9)
-                        .background(Color(white: 0.17)).clipShape(RoundedRectangle(cornerRadius: 20))
+                HStack(alignment: .bottom, spacing: 6) {
+                    // The way BACK, beside his own words (Alex, 2026-12-10: "a simple
+                    // button before my bubble is enough and would not take much
+                    // space"). Only on a bubble the page gave an index for - a live
+                    // turn's bubble is drawn before the index is known, and a chat
+                    // stored before checkpoints existed has none.
+                    if event.index >= 0, let onRestore {
+                        Button { Task { await onRestore(event.index) } } label: {
+                            Image(systemName: "arrow.uturn.backward")
+                                .font(.system(size: 13))
+                                .foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Restore to before this message")
+                    }
+                    if !event.text.isEmpty {
+                        // Alex: "I see copy and share when I press on the answer
+                        // bubble but I don't see it on my input bubbles". The
+                        // answer's menu is not a menu this app draws - it is what
+                        // iOS offers for SELECTABLE text, and the answer has had
+                        // `.textSelection(.enabled)` since it was written while the
+                        // user's bubble never did. Without it a long press on his
+                        // own words is a long press on nothing, which is why his
+                        // side echoed what he had just typed instead of letting him
+                        // take it away.
+                        Text(event.text).font(.system(size: 15, design: .monospaced))
+                            .textSelection(.enabled)
+                            .padding(.horizontal, 14).padding(.vertical, 9)
+                            .background(Color(white: 0.17)).clipShape(RoundedRectangle(cornerRadius: 20))
+                    }
                 }
                 if !event.imagePath.isEmpty {
                     AsyncImage(url: api.imageURL(event.imagePath)) { $0.resizable().scaledToFill() }
@@ -1662,6 +1715,11 @@ struct EventRow: View {
             }
             .frame(maxWidth: .infinity, alignment: .trailing)
             .padding(.leading, 14)
+        case .files:
+            // What the turn changed on disk, under the answer it belongs to. Folded
+            // to one line by default: a turn that touched twenty files is still one
+            // row in a transcript, and the paths are one tap away.
+            FilesRow(files: event.files)
         case .answer:
             Text(event.text).font(.system(size: 15, design: .monospaced))
                 .textSelection(.enabled)
@@ -2424,6 +2482,64 @@ struct Collapsible: View {
 /// The label is the block's OWN lead-in ("recall: 3 notes for 'who is olivia'"),
 /// which also names the query it was fetched for - so the line, the fold and the
 /// request cannot disagree, and a weak match says so in the same place.
+/// What one turn changed on disk, as the Mac's checkpoint saw it: a fold whose
+/// summary is the COUNTS, so twenty touched files still read as one line.
+///
+/// Alex, 2026-12-10: "I also want to see the list of all files that was modified
+/// during a turn, just after the turn." It is a row of its own rather than something
+/// hanging off a tool call for a reason the Mac already decided: the list is the
+/// TURN's, and one turn can write through several tools, a shell command and a build.
+struct FilesRow: View {
+    let files: [FileChange]
+
+    private var counts: (m: Int, a: Int, d: Int) {
+        (files.filter { $0.change == "M" }.count,
+         files.filter { $0.change == "A" }.count,
+         files.filter { $0.change == "D" }.count)
+    }
+
+    private var summary: String {
+        let c = counts
+        var bits: [String] = []
+        if c.m > 0 { bits.append("\(c.m) changed") }
+        if c.a > 0 { bits.append("\(c.a) added") }
+        if c.d > 0 { bits.append("\(c.d) deleted") }
+        return bits.joined(separator: ", ")
+    }
+
+    var body: some View {
+        DisclosureGroup {
+            VStack(alignment: .leading, spacing: 2) {
+                ForEach(files) { f in
+                    Text(mark(f) + " " + f.path)
+                        .font(.system(size: 11.5, design: .monospaced))
+                        .foregroundStyle(color(f.change))
+                        .lineLimit(1).truncationMode(.head)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+            .padding(.top, 4)
+            .padding(.leading, 14)
+        } label: {
+            Text(summary)
+                .font(.system(size: 11.5, design: .monospaced))
+                .foregroundStyle(.secondary)
+        }
+        .padding(.trailing, 14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func mark(_ f: FileChange) -> String {
+        f.change == "A" ? "+" : f.change == "D" ? "-" : " "
+    }
+
+    private func color(_ c: String) -> Color {
+        c == "A" ? Color(red: 0.4, green: 0.85, blue: 0.54)
+            : c == "D" ? Color(red: 1.0, green: 0.45, blue: 0.45)
+            : Color(white: 0.85)
+    }
+}
+
 struct RecallRow: View {
     let text: String
     @State private var open = false

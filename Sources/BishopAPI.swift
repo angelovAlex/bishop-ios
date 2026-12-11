@@ -31,7 +31,7 @@ import Foundation
 /// and rows are grouped that way so a thought folds as one line instead of the
 /// transcript turning into a wall of loose fragments.
 struct ChatEvent: Identifiable {
-    enum Kind { case user, recall, thought, answer, tool, result, output, image, info, error }
+    enum Kind { case user, recall, thought, answer, tool, result, output, image, info, error, files }
     let id = UUID()
     var kind: Kind
     var text = ""               // reasoning, answer, tool arguments, result, info
@@ -60,6 +60,37 @@ struct ChatEvent: Identifiable {
     // rather than making a row of their own (webui.html addTool/addToolResult).
     var result = ""             // what the tool answered, once it has
     var ok: Bool?               // nil until it answered, then did it succeed
+    /// The files one turn changed on disk (M / A / D), as the Mac's checkpoint
+    /// reports them. Its own event, drawn under the turn's answer: what a turn did
+    /// to the tree is the thing Alex asked to see after every turn, and it belongs
+    /// to the turn rather than to any one tool call inside it.
+    var files: [FileChange] = []
+    /// The message index this row is FOR, when the row can restore to it: the user's
+    /// own bubble, which is where a checkpoint sits (server-side `user_idx`).
+    var index = -1
+}
+
+/// One file a turn touched: the path, and M / A / D.
+struct FileChange: Identifiable, Hashable {
+    var id: String { path + change }
+    var path = ""
+    var change = "M"
+}
+
+/// A restore point of the chat on screen, as GET /api/checkpoints reports it.
+struct RestorePoint: Identifiable, Hashable {
+    var id: Int { idx }
+    var idx = 0
+    var label = ""
+    var ts: Double = 0
+    var dir = ""
+}
+
+/// A working directory a conversation snapshots.
+struct TrackedDir: Identifiable, Hashable {
+    var id: String { path }
+    var path = ""
+    var by = ""
 }
 
 /// A tool call as a designed row rather than a line of JSON, decided on the Mac
@@ -506,13 +537,29 @@ final class BishopAPI: ObservableObject {
         } else {
             obj = try await get("/api/events")
         }
-        return (Self.decode(obj["events"] as? [[String: Any]] ?? []), obj["session"] as? String ?? "")
+        let idx = (obj["user_idx"] as? [Int]) ?? []
+        return (Self.decode(obj["events"] as? [[String: Any]] ?? [], userIdx: idx),
+                obj["session"] as? String ?? "")
     }
 
     /// Tool calls, results, info and errors coming out of a stored session.
     /// The whole list is grouped in one pass, exactly as the live stream is, so
     /// replaying a session and watching it happen produce the same rows.
     static func decode(_ raw: [[String: Any]]) -> [ChatEvent] { group(raw) }
+
+    /// The same, for a page that also carries `user_idx` - the message index of each
+    /// user turn, which is what a restore button needs (a checkpoint is a MESSAGE
+    /// index, and counting bubbles in the app would be right only in a chat short
+    /// enough to be sent whole).
+    static func decode(_ raw: [[String: Any]], userIdx: [Int] = []) -> [ChatEvent] {
+        var rows = group(raw)
+        var n = 0
+        for i in rows.indices where rows[i].kind == .user {
+            if n < userIdx.count { rows[i].index = userIdx[n] }
+            n += 1
+        }
+        return rows
+    }
 
     /// The one renderer, shared by the replay and the live stream: group the
     /// events into phases the way webui.html does. The stream sends one token
@@ -679,6 +726,15 @@ final class BishopAPI: ObservableObject {
                     out.append(ChatEvent(kind: .info,
                                          text: "subagent \(sid) \(mark)\(how): \(result)", session: sid))
                 }
+            case "files":
+                // What the turn changed on disk. Drawn after the answer it belongs
+                // to: the server emits it AFTER 'done', and a rebuilt session puts
+                // it there too, so the row lands in the same place either way.
+                closeThought(); closeAnswer()
+                let rows = (e["files"] as? [[String: Any]] ?? []).map {
+                    FileChange(path: $0["path"] as? String ?? "", change: $0["change"] as? String ?? "M")
+                }
+                if !rows.isEmpty { out.append(ChatEvent(kind: .files, files: rows)) }
             case "error":
                 out.append(ChatEvent(kind: .error, text: e["text"] as? String ?? ""))
             default: break          // start / end / live / usage / busy are not rows
@@ -707,6 +763,79 @@ final class BishopAPI: ObservableObject {
 
     func newChat() async {
         _ = try? await post("/api/chat", ["reset": true])
+    }
+
+    // MARK: checkpoints
+
+    /// The chat's working directories, its restore points, and what the store costs.
+    /// Read-only: every change is one of the calls below.
+    struct CheckpointState {
+        var dirs: [TrackedDir] = []
+        var marks: [RestorePoint] = []
+        var undo = 0
+        var bytes = 0
+        var blobs = 0
+    }
+
+    func checkpoints() async throws -> CheckpointState {
+        let r = try await get("/api/checkpoints")
+        return Self.checkpointState(r)
+    }
+
+    static func checkpointState(_ r: [String: Any]) -> CheckpointState {
+        var s = CheckpointState()
+        s.dirs = (r["dirs"] as? [[String: Any]] ?? []).map {
+            TrackedDir(path: $0["path"] as? String ?? "", by: $0["by"] as? String ?? "")
+        }
+        s.marks = (r["marks"] as? [[String: Any]] ?? []).compactMap {
+            guard let idx = $0["idx"] as? Int else { return nil }
+            return RestorePoint(idx: idx, label: $0["label"] as? String ?? "",
+                                ts: $0["ts"] as? Double ?? 0, dir: $0["dir"] as? String ?? "")
+        }
+        s.undo = r["undo"] as? Int ?? 0
+        if let store = r["store"] as? [String: Any] {
+            s.bytes = store["bytes"] as? Int ?? 0
+            s.blobs = store["blobs"] as? Int ?? 0
+        }
+        return s
+    }
+
+    /// Restore the chat to the point before message `idx`: the Mac forks the
+    /// conversation into a NEW session and puts the files back. Returns that new
+    /// session's id, or a message to show.
+    ///
+    /// A fork, not a rewind - so the chat being restored from is still in the drawer
+    /// afterwards, which is also how the restore itself can be looked at.
+    func restoreCheckpoint(idx: Int) async -> (session: String?, error: String?) {
+        do {
+            let r = try await post("/api/checkpoint/restore", ["session": session, "idx": idx])
+            if let e = r["error"] as? String { return (nil, e) }
+            applyState(r)
+            return (r["session"] as? String, nil)
+        } catch {
+            return (nil, "\(error)")
+        }
+    }
+
+    /// Put back what the files were before this chat's last restore.
+    func undoRestore() async -> String? {
+        do {
+            let r = try await post("/api/checkpoint/undo", ["session": session])
+            return r["error"] as? String
+        } catch {
+            return "\(error)"
+        }
+    }
+
+    /// Track or untrack a working directory for this chat.
+    func trackDir(_ path: String, remove: Bool) async -> String? {
+        do {
+            let r = try await post("/api/checkpoint/dirs",
+                                   ["session": session, "path": path, "remove": remove])
+            return r["error"] as? String
+        } catch {
+            return "\(error)"
+        }
     }
 
     func load(session id: String) async {
